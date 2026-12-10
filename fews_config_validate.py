@@ -1,6 +1,6 @@
 """Validate a Delft-FEWS configuration by letting Delft-FEWS itself load it.
 
-Two modes, both running through the user's Delft-FEWSc executable against a
+Three modes, all running through the user's Delft-FEWSc executable against a
 throwaway region whose Config points at the repository's configuration:
 
 1. Default: boot the Data Conversion module (part of every Delft-FEWS
@@ -11,13 +11,22 @@ throwaway region whose Config points at the repository's configuration:
    which additionally executes workflows against the candidate
    configuration (see the Deltares wiki: "How to configure a workflow test
    run. Running workflows from the command-line").
+3. --cli <COMMAND> (Delft-FEWS 2026.01+, or 2025.02 with a recent patch
+   such as fews-stable-202502-611050821-patch.jar): run a FewsConfigCLI
+   command (see the Deltares wiki: "FewsCLI utility"), e.g.
+   VALIDATE_CONFIG_FILES, the check Delft-FEWS performs when opening the
+   Workflow Navigator, or the LOG_* lint commands (unused files, obsolete
+   modules, duplicate keystrokes). EXPORT_LOCATIONSETS validates the CSV
+   export configuration and, with --export-dir, writes the location sets
+   as CSV. --cli runs can be combined with --test-run/--test-run-all.
 
 The Delft-FEWS binaries are machine specific and therefore user defined:
 pass --fews-exe or set the FEWS_EXE environment variable to e.g.
 C:\\Data\\FEWS\\202502\\windows\\Delft-FEWSc.exe.
 
-Note: the Data Conversion module exits 0 even when the configuration has
-errors, so this wrapper also parses the run log for ERROR/FATAL lines.
+Note: Delft-FEWS exits 0 even when the configuration has errors, so this
+wrapper parses the run log for ERROR/FATAL lines (and, for the FewsConfigCLI
+LOG_* commands, for the findings those commands log).
 
 Part of fews-precommit; installed by pre-commit as the fews-config-validate
 hook.
@@ -27,21 +36,53 @@ from __future__ import annotations
 
 import argparse
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
+from typing import Callable
 
 DCM_MAIN = "nl.wldelft.dataconversion.DataConversionModule"
 TEST_RUN_MAIN = "nl.wldelft.fews.system.workflowtestrun.WorkflowTestRun"
+CLI_MAIN = "nl.wldelft.fews.tools.FewsConfigCLI"
 FEWS_NS = "{http://www.wldelft.nl/fews}"
+
+# FewsConfigCLI commands (Delft-FEWS 2026.01+; backported to 2025.02 by the
+# patch of build 611050821). It accepts one command per run. Besides
+# ERROR/FATAL, the LOG_* commands report their findings at a lower level;
+# these patterns pick those log entries out. Verified on 2026.01: unused
+# files and duplicate keystrokes are logged as WARN, obsolete modules as
+# INFO (between "Start logging"/"End logging" lines).
+CLI_FINDINGS: dict[str, re.Pattern[str] | None] = {
+    "VALIDATE_CONFIG_FILES": None,
+    "LOG_UNUSED_FILES": re.compile(r"\bFewsConfigCLIUtil\.\w+ - Config\.Warn: "),
+    "LOG_OBSOLETE_MODULES": re.compile(
+        r"\bObsoleteConfigFilesScanner\.\w+ - "
+        r"(?!Start logging |End logging |All \w+ plugins are supported)"
+    ),
+    "LOG_DUPLICATE_KEYSTROKES": re.compile(
+        r"\bExplorerTaskDescriptors\.logKeystrokes\w* - "
+    ),
+    "EXPORT_LOCATIONSETS": None,
+}
+CLI_EXPORT = "EXPORT_LOCATIONSETS"
 
 ERROR_LINE = re.compile(r"\b(ERROR|FATAL)\b")
 LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+TIMESTAMP_PREFIX = re.compile(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s*"
+)
+# fews-stable-202502-611050821-patch.jar -> 202502
+PATCH_JAR_VERSION = re.compile(r"(?<!\d)(20\d{2}[01]\d)(?!\d)")
 
 MINIMAL_GLOBAL_PROPERTIES = "localDatastoreFormat=hsqldb\n"
 
@@ -123,6 +164,28 @@ def find_patch_jar(region_dir: Path) -> Path | None:
     return jars[-1] if jars else None
 
 
+def fews_version(fews_exe: Path) -> str | None:
+    """The Delft-FEWS version of the binaries as in patch jar names, e.g.
+    '202601' for Implementation-Version 2026.01 in Delft_FEWS.jar."""
+    jar = fews_exe.resolve().parent.parent / "Delft_FEWS.jar"
+    try:
+        with zipfile.ZipFile(jar) as archive:
+            manifest = archive.read("META-INF/MANIFEST.MF").decode(
+                "utf-8", "replace"
+            )
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None
+    match = re.search(
+        r"^Implementation-Version:\s*(\d{4})\.(\d{2})", manifest, re.MULTILINE
+    )
+    return match.group(1) + match.group(2) if match else None
+
+
+def patch_jar_version(patch_jar: Path) -> str | None:
+    match = PATCH_JAR_VERSION.search(patch_jar.name)
+    return match.group(1) if match else None
+
+
 def link_or_copy_config(config_dir: Path, target: Path) -> bool:
     """Make `target` point at config_dir; returns True when it is a link
     (which must be removed with rmdir, never rmtree)."""
@@ -144,12 +207,9 @@ def link_or_copy_config(config_dir: Path, target: Path) -> bool:
     return False
 
 
-def resolve_test_run(value: str, region_dir: Path, temp_region: Path) -> Path | None:
-    """Map a workflowTestRun file to its path inside the throwaway region.
-
-    Files under Config are reachable through the Config link; anything else
-    (e.g. <region>/WorkflowTestRuns/) is copied into the throwaway region.
-    """
+def find_test_run(value: str, region_dir: Path) -> Path | None:
+    """The workflowTestRun file meant by `value` (relative to the region,
+    its Config folder or the working directory), resolved."""
     given = Path(value)
     candidates = (
         [given]
@@ -157,19 +217,26 @@ def resolve_test_run(value: str, region_dir: Path, temp_region: Path) -> Path | 
         else [region_dir / given, region_dir / "Config" / given, given]
     )
     for candidate in candidates:
-        if not candidate.is_file():
-            continue
-        resolved = candidate.resolve()
-        config_root = (region_dir / "Config").resolve()
-        try:
-            relative = resolved.relative_to(config_root)
-        except ValueError:
-            target = temp_region / "WorkflowTestRuns" / resolved.name
-            target.parent.mkdir(exist_ok=True)
-            shutil.copy(resolved, target)
-            return target
-        return temp_region / "Config" / relative
+        if candidate.is_file():
+            return candidate.resolve()
     return None
+
+
+def place_test_run(test_run: Path, region_dir: Path, temp_region: Path) -> Path:
+    """Map a workflowTestRun file to its path inside the throwaway region.
+
+    Files under Config are reachable through the Config link; anything else
+    (e.g. <region>/WorkflowTestRuns/) is copied into the throwaway region.
+    """
+    config_root = (region_dir / "Config").resolve()
+    try:
+        relative = test_run.relative_to(config_root)
+    except ValueError:
+        target = temp_region / "WorkflowTestRuns" / test_run.name
+        target.parent.mkdir(exist_ok=True)
+        shutil.copy(test_run, target)
+        return target
+    return temp_region / "Config" / relative
 
 
 def build_command(
@@ -207,10 +274,19 @@ def build_command(
     return command
 
 
-def collect_problems(output: str, log_file: Path) -> list[str]:
-    """ERROR/FATAL log entries from the console output and the region log,
-    deduplicated while keeping their order. A log entry may continue on the
-    following lines (until the next timestamped line)."""
+def problem_key(message: str) -> str:
+    """Identity of a log entry regardless of when it was logged, so the same
+    error from several runs (or console and log file) is reported once."""
+    return TIMESTAMP_PREFIX.sub("", message)
+
+
+def collect_problems(
+    output: str, log_file: Path, findings: re.Pattern[str] | None = None
+) -> list[str]:
+    """ERROR/FATAL log entries (plus entries matching `findings`) from the
+    console output and the region log, deduplicated while keeping their
+    order. A log entry may continue on the following lines (until the next
+    timestamped line)."""
     lines = output.splitlines()
     if log_file.is_file():
         lines += log_file.read_text(errors="replace").splitlines()
@@ -220,7 +296,10 @@ def collect_problems(output: str, log_file: Path) -> list[str]:
     while index < len(lines):
         stripped = lines[index].strip()
         index += 1
-        if not ERROR_LINE.search(stripped):
+        if not (
+            ERROR_LINE.search(stripped)
+            or (findings is not None and findings.search(stripped))
+        ):
             continue
         entry = [stripped]
         while index < len(lines) and len(entry) < 6:
@@ -231,10 +310,133 @@ def collect_problems(output: str, log_file: Path) -> list[str]:
                 entry.append(continuation)
             index += 1
         message = " ".join(entry)
-        if message not in seen:
-            seen.add(message)
+        key = problem_key(message)
+        if key not in seen:
+            seen.add(key)
             problems.append(message)
     return problems
+
+
+@dataclass
+class Run:
+    """One Delft-FEWS invocation. `arguments` builds the program arguments
+    for the throwaway region the run is given (writing any files it needs
+    there), so a run can execute in whichever region is free."""
+
+    label: str
+    main_class: str
+    arguments: Callable[[Path], list[str]]
+    cli_command: str | None = None
+
+
+@dataclass
+class Outcome:
+    returncode: int | None  # None: the run exceeded --timeout
+    output: str
+    problems: list[str]
+    exported: int | None = None  # CSV files written to --export-dir
+
+
+def config_load_arguments(dataconversion: str, region: Path) -> list[str]:
+    (region / "dataconversion.xml").write_text(dataconversion)
+    return [f"regionpath={region}", "configfile=dataconversion.xml"]
+
+
+def generated_test_run_arguments(xml: str, region: Path) -> list[str]:
+    generated = region / "WorkflowTestRuns" / "all-workflows.xml"
+    generated.parent.mkdir(exist_ok=True)
+    generated.write_text(xml)
+    return [f"-Warg.1={region}", f"-Warg.2={generated}"]
+
+
+def test_run_arguments(test_run: Path, region_dir: Path, region: Path) -> list[str]:
+    placed = place_test_run(test_run, region_dir, region)
+    return [f"-Warg.1={region}", f"-Warg.2={placed}"]
+
+
+def cli_arguments(options: list[str], command: str, region: Path) -> list[str]:
+    # FewsConfigCLI wants the Config dir itself as regionpath and writes
+    # its log (and location set exports) to the parent, i.e. the region.
+    return [f"regionpath={region / 'Config'}", *options, command]
+
+
+def create_region(
+    region_dir: Path,
+    region: Path,
+    global_properties: Path | None,
+    region_copy: list[str],
+    links: list[Path],
+) -> None:
+    """Set up a throwaway region whose Config points at the repository's.
+    A Config link is added to `links` as soon as it exists, so cleanup can
+    remove the link itself before deleting the region."""
+    region.mkdir(parents=True)
+    if link_or_copy_config(region_dir / "Config", region / "Config"):
+        links.append(region / "Config")
+    (region / "ImportStatus").mkdir()
+    if global_properties is not None:
+        shutil.copy(global_properties, region / "global.properties")
+    else:
+        (region / "global.properties").write_text(MINIMAL_GLOBAL_PROPERTIES)
+    if (region_dir / "log4j2.xml").is_file():
+        shutil.copy(region_dir / "log4j2.xml", region / "log4j2.xml")
+    for name in region_copy:
+        shutil.copytree(region_dir / name, region / name)
+
+
+def execute(
+    run: Run,
+    region: Path,
+    fews_exe: Path,
+    patch_jar: Path | None,
+    max_memory: int,
+    timeout: int,
+    export_dir: Path | None,
+) -> Outcome:
+    """Run Delft-FEWS once in `region` and collect what it reported. Leaves
+    the region ready for the next run (log and exports removed)."""
+    command = build_command(
+        fews_exe,
+        patch_jar,
+        region,
+        max_memory,
+        run.main_class,
+        run.arguments(region),
+    )
+    log_file = region / "log.txt"
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        log_file.unlink(missing_ok=True)
+        return Outcome(None, "", [])
+    output = (result.stdout or "") + (result.stderr or "")
+    problems = collect_problems(
+        output, log_file, CLI_FINDINGS.get(run.cli_command or "")
+    )
+    # Paths into the throwaway region differ per run (and per region with
+    # --jobs): show them as <region> so a problem is recognised everywhere.
+    for path in {str(region), str(region.resolve())}:
+        problems = [problem.replace(path, "<region>") for problem in problems]
+    log_file.unlink(missing_ok=True)
+    exported = None
+    if run.cli_command == CLI_EXPORT:
+        # Exported next to the Config dir, i.e. into the region; the files
+        # are ISO-8859-1 and copied byte for byte.
+        csv_files = sorted(region.glob("*.csv"))
+        if export_dir is not None and result.returncode == 0:
+            export_dir.mkdir(parents=True, exist_ok=True)
+            for csv_file in csv_files:
+                shutil.copyfile(csv_file, export_dir / csv_file.name)
+            exported = len(csv_files)
+        for csv_file in csv_files:
+            csv_file.unlink()
+    return Outcome(result.returncode, output, problems, exported)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -306,10 +508,35 @@ def main(argv: list[str] | None = None) -> int:
         "expression (repeatable)",
     )
     parser.add_argument(
+        "--cli",
+        action="append",
+        default=[],
+        type=str.upper,
+        choices=[*CLI_FINDINGS, "ALL"],
+        metavar="COMMAND",
+        help="run a Delft-FEWS FewsConfigCLI command (Delft-FEWS 2026.01+ "
+        "or a recent 2025.02 patch) instead of the plain configuration load: "
+        "VALIDATE_CONFIG_FILES (the checks of opening the Workflow "
+        "Navigator), LOG_UNUSED_FILES, LOG_OBSOLETE_MODULES, "
+        "LOG_DUPLICATE_KEYSTROKES, EXPORT_LOCATIONSETS, or ALL for every "
+        "command. Fails on ERROR/FATAL and on the findings of the LOG_* "
+        "commands (repeatable; each command is a separate Delft-FEWS run)",
+    )
+    parser.add_argument(
+        "--export-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="write the location set CSV files of EXPORT_LOCATIONSETS to "
+        "this directory (implies --cli EXPORT_LOCATIONSETS; existing files "
+        "are overwritten, files of removed location sets are left alone)",
+    )
+    parser.add_argument(
         "--system-time",
         metavar="YYYY-MM-DDTHH:MM:SS",
         default=None,
-        help="system time for generated test runs (default: now, UTC)",
+        help="system time for generated test runs and FewsConfigCLI "
+        "commands (default: now, UTC)",
     )
     parser.add_argument(
         "--region-copy",
@@ -334,6 +561,17 @@ def main(argv: list[str] | None = None) -> int:
         default=1024,
         metavar="MB",
         help="Java heap size for the Delft-FEWS run (default: 1024)",
+    )
+    parser.add_argument(
+        "--jobs",
+        "-j",
+        type=int,
+        default=1,
+        metavar="N",
+        help="run up to N Delft-FEWS runs at the same time (e.g. the "
+        "commands of --cli ALL), each in its own throwaway region; 0 runs "
+        "all at once. Every run may take --max-memory of Java heap "
+        "(default: 1, one after the other)",
     )
     parser.add_argument(
         "--timeout",
@@ -365,152 +603,213 @@ def main(argv: list[str] | None = None) -> int:
             "repository root or pass --region-dir"
         )
         return 2
-    patch_jar = args.patch_jar or find_patch_jar(region_dir)
+    patch_jar = args.patch_jar
+    if patch_jar is None:
+        patch_jar = find_patch_jar(region_dir)
+        binaries = fews_version(fews_exe)
+        built_for = patch_jar_version(patch_jar) if patch_jar else None
+        if binaries and built_for and binaries != built_for:
+            # A patch jar of another release breaks the start-up outright
+            # (NoSuchMethodError), e.g. a region still on 2025.02 checked
+            # with 2026.01 binaries for --cli.
+            print(
+                f"fews-config-validate: not using {patch_jar.name} (built "
+                f"for Delft-FEWS {built_for}, the binaries are {binaries}); "
+                "pass --patch-jar to use a matching patch"
+            )
+            patch_jar = None
 
-    temp_region = Path(tempfile.mkdtemp(prefix="fews-config-validate-"))
-    config_link = temp_region / "Config"
-    is_link = False
-    try:
-        is_link = link_or_copy_config(region_dir / "Config", config_link)
-        (temp_region / "ImportStatus").mkdir()
-        if args.global_properties is not None:
-            shutil.copy(args.global_properties, temp_region / "global.properties")
-        else:
-            (temp_region / "global.properties").write_text(MINIMAL_GLOBAL_PROPERTIES)
-        if (region_dir / "log4j2.xml").is_file():
-            shutil.copy(region_dir / "log4j2.xml", temp_region / "log4j2.xml")
-        for name in args.region_copy:
-            source = region_dir / name
-            if not source.is_dir():
-                print(f"fews-config-validate: --region-copy {name}: not found")
-                return 2
-            shutil.copytree(source, temp_region / name)
+    if args.jobs < 0:
+        print("fews-config-validate: --jobs must be 0 or more")
+        return 2
+    for name in args.region_copy:
+        if not (region_dir / name).is_dir():
+            print(f"fews-config-validate: --region-copy {name}: not found")
+            return 2
 
-        runs: list[tuple[str, list[str]]] = []
-        if args.test_run_all:
-            ids = read_workflow_ids(region_dir)
-            if ids is None:
-                print(
-                    "fews-config-validate: "
-                    "Config/RegionConfigFiles/WorkflowDescriptors.xml not found"
-                )
-                return 2
-            selected = select_workflows(ids, args.include, args.exclude)
-            if not selected:
-                print(
-                    "fews-config-validate: no workflows left after "
-                    "--include/--exclude filtering"
-                )
-                return 2
-            moment = (
-                datetime.fromisoformat(args.system_time)
-                if args.system_time
-                else datetime.now(timezone.utc)
+    cli_commands: list[str] = []
+    requested = args.cli + ([CLI_EXPORT] if args.export_dir is not None else [])
+    for name in requested:
+        for command_name in list(CLI_FINDINGS) if name == "ALL" else [name]:
+            if command_name not in cli_commands:
+                cli_commands.append(command_name)
+
+    runs: list[Run] = []
+    if args.test_run_all:
+        ids = read_workflow_ids(region_dir)
+        if ids is None:
+            print(
+                "fews-config-validate: "
+                "Config/RegionConfigFiles/WorkflowDescriptors.xml not found"
             )
-            activities = "".join(
-                WORKFLOW_ACTIVITY.format(workflow=w) for w in selected
+            return 2
+        selected = select_workflows(ids, args.include, args.exclude)
+        if not selected:
+            print(
+                "fews-config-validate: no workflows left after "
+                "--include/--exclude filtering"
             )
-            generated = temp_region / "WorkflowTestRuns" / "all-workflows.xml"
-            generated.parent.mkdir(exist_ok=True)
-            generated.write_text(
-                TEST_RUN_XML.format(
-                    date=moment.strftime("%Y-%m-%d"),
-                    time=moment.strftime("%H:%M:%S"),
-                    activities=activities,
-                )
-            )
-            command = build_command(
-                fews_exe,
-                patch_jar,
-                temp_region,
-                args.max_memory,
+            return 2
+        moment = (
+            datetime.fromisoformat(args.system_time)
+            if args.system_time
+            else datetime.now(timezone.utc)
+        )
+        activities = "".join(WORKFLOW_ACTIVITY.format(workflow=w) for w in selected)
+        xml = TEST_RUN_XML.format(
+            date=moment.strftime("%Y-%m-%d"),
+            time=moment.strftime("%H:%M:%S"),
+            activities=activities,
+        )
+        runs.append(
+            Run(
+                f"test run of {len(selected)} workflow(s)",
                 TEST_RUN_MAIN,
-                [f"-Warg.1={temp_region}", f"-Warg.2={generated}"],
+                partial(generated_test_run_arguments, xml),
             )
+        )
+    elif args.test_run:
+        for value in args.test_run:
+            test_run = find_test_run(value, region_dir)
+            if test_run is None:
+                print(
+                    f"fews-config-validate: workflow test run file "
+                    f"'{value}' not found"
+                )
+                return 2
             runs.append(
-                (f"test run of {len(selected)} workflow(s)", command)
+                Run(
+                    f"workflow test run {value}",
+                    TEST_RUN_MAIN,
+                    partial(test_run_arguments, test_run, region_dir),
+                )
             )
-        elif args.test_run:
-            for value in args.test_run:
-                test_run = resolve_test_run(value, region_dir, temp_region)
-                if test_run is None:
-                    print(
-                        f"fews-config-validate: workflow test run file "
-                        f"'{value}' not found"
-                    )
-                    return 2
-                command = build_command(
+    if cli_commands:
+        options = []
+        if args.system_time:
+            moment = datetime.fromisoformat(args.system_time)
+            if moment.tzinfo is not None:
+                moment = moment.astimezone(timezone.utc)
+            options.append(f"systemtime={moment:%Y-%m-%d %H:%M:%S}Z")
+        for command_name in cli_commands:
+            runs.append(
+                Run(
+                    f"FewsConfigCLI {command_name}",
+                    CLI_MAIN,
+                    partial(cli_arguments, options, command_name),
+                    command_name,
+                )
+            )
+    if not runs:
+        workflows = "".join(
+            WORKFLOW_ACTIVITY.format(workflow=w) for w in args.workflow
+        )
+        runs.append(
+            Run(
+                "configuration load",
+                DCM_MAIN,
+                partial(
+                    config_load_arguments,
+                    DATACONVERSION_XML.format(workflows=workflows),
+                ),
+            )
+        )
+
+    # Every run gets a region of its own while it runs: Delft-FEWS writes
+    # its log (and exports) into the region, so parallel runs cannot share
+    # one. With --jobs 1 a single region is reused, as before.
+    jobs = len(runs) if args.jobs == 0 else min(args.jobs, len(runs))
+    temp_root = Path(tempfile.mkdtemp(prefix="fews-config-validate-"))
+    links: list[Path] = []
+    try:
+        free_regions: queue.Queue = queue.Queue()
+        for index in range(jobs):
+            region = temp_root / f"region{index + 1}"
+            create_region(
+                region_dir, region, args.global_properties, args.region_copy, links
+            )
+            free_regions.put(region)
+
+        def run_in_free_region(run: Run) -> Outcome:
+            region = free_regions.get()
+            try:
+                return execute(
+                    run,
+                    region,
                     fews_exe,
                     patch_jar,
-                    temp_region,
                     args.max_memory,
-                    TEST_RUN_MAIN,
-                    [f"-Warg.1={temp_region}", f"-Warg.2={test_run}"],
+                    args.timeout,
+                    args.export_dir,
                 )
-                runs.append((f"workflow test run {value}", command))
-        else:
-            workflows = "".join(
-                WORKFLOW_ACTIVITY.format(workflow=w) for w in args.workflow
-            )
-            (temp_region / "dataconversion.xml").write_text(
-                DATACONVERSION_XML.format(workflows=workflows)
-            )
-            command = build_command(
-                fews_exe,
-                patch_jar,
-                temp_region,
-                args.max_memory,
-                DCM_MAIN,
-                [f"regionpath={temp_region}", "configfile=dataconversion.xml"],
-            )
-            runs.append(("configuration load", command))
+            finally:
+                free_regions.put(region)
 
-        failed = False
-        log_file = temp_region / "log.txt"
-        for label, command in runs:
-            try:
-                result = subprocess.run(
-                    command,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=args.timeout,
-                )
-            except subprocess.TimeoutExpired:
-                print(
-                    f"fews-config-validate: {label} exceeded {args.timeout}s"
-                )
-                return 2
-
-            output = (result.stdout or "") + (result.stderr or "")
-            problems = collect_problems(output, log_file)
-            log_file.unlink(missing_ok=True)
-            if problems:
-                failed = True
-                print(
-                    f"{label}: Delft-FEWS reported "
-                    f"{len(problems)} error(s):"
-                )
-                for line in problems:
-                    print(f"  {line}")
-            elif result.returncode != 0:
-                failed = True
-                print(
-                    f"{label}: Delft-FEWS exited with {result.returncode}; "
-                    f"last output:"
-                )
-                for line in output.splitlines()[-15:]:
-                    print(f"  {line}")
-        return 1 if failed else 0
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            # map() keeps the order of `runs`, so the report below is the
+            # same whatever order the runs finish in.
+            outcomes = list(pool.map(run_in_free_region, runs))
     finally:
-        # The Config entry may be a link into the real repository: remove the
-        # link itself first so the cleanup can never touch the repo files.
-        if is_link:
+        # A Config entry may be a link into the real repository: remove the
+        # links themselves first so the cleanup can never touch repo files.
+        for link in links:
             try:
-                os.rmdir(config_link)
+                os.rmdir(link)
             except OSError:
                 pass
-        shutil.rmtree(temp_region, ignore_errors=True)
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    failed = False
+    timed_out = False
+    reported: set[str] = set()
+    for run, outcome in zip(runs, outcomes):
+        label = run.label
+        if outcome.returncode is None:
+            timed_out = True
+            print(f"fews-config-validate: {label} exceeded {args.timeout}s")
+            continue
+        if f"ClassNotFoundException: {CLI_MAIN}" in outcome.output:
+            patch = f" with {patch_jar.name}" if patch_jar else ""
+            print(
+                f"fews-config-validate: --cli needs FewsConfigCLI, which "
+                f"{fews_exe}{patch} does not have; it ships with "
+                "Delft-FEWS 2026.01 and newer and with recent 2025.02 "
+                "patches (e.g. fews-stable-202502-611050821-patch.jar)"
+            )
+            return 2
+        if outcome.problems:
+            failed = True
+            # Every run loads the whole configuration, so load errors
+            # repeat in each one: list them only once.
+            new = [p for p in outcome.problems if problem_key(p) not in reported]
+            reported.update(problem_key(p) for p in outcome.problems)
+            repeated = len(outcome.problems) - len(new)
+            header = (
+                f"{label}: Delft-FEWS reported {len(new)} problem(s)"
+                if new
+                else f"{label}: no new problems"
+            )
+            if repeated:
+                header += f" ({repeated} already reported above)"
+            print(header + (":" if new else ""))
+            for line in new:
+                print(f"  {line}")
+        elif outcome.returncode != 0:
+            failed = True
+            print(
+                f"{label}: Delft-FEWS exited with {outcome.returncode}; "
+                f"last output:"
+            )
+            for line in outcome.output.splitlines()[-15:]:
+                print(f"  {line}")
+        if outcome.exported is not None:
+            print(
+                f"{label}: wrote {outcome.exported} location set CSV "
+                f"file(s) to {args.export_dir}"
+            )
+    if timed_out:
+        return 2
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

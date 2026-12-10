@@ -48,9 +48,13 @@
     module) and fails on every ERROR/FATAL it logs - catches broken
     references between files that XSD validation cannot see. With
     "args: [--test-run, <workflowTestRun.xml>]" it runs a Delft-FEWS
-    workflow test run instead. Needs the machine-specific path to
+    workflow test run instead; with "args: [--cli, ALL]" (Delft-FEWS
+    2026.01+ or a recent 2025.02 patch) it runs the FewsConfigCLI
+    commands: the Workflow Navigator check (VALIDATE_CONFIG_FILES), unused
+    files, obsolete modules, duplicate keystrokes and the location set
+    CSV export. Needs the machine-specific path to
     Delft-FEWSc.exe via the FEWS_EXE environment variable or
-    "args: [--fews-exe, <path>]". Takes ~30s, so it runs on pre-push and
+    "args: [--fews-exe, <path>]". Takes ~10-30s, so it runs on pre-push and
     on demand (pre-commit run fews-config-validate --hook-stage manual)
     rather than on every commit.
   entry: fews-config-validate

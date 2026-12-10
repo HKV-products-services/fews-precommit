@@ -1,7 +1,7 @@
 # fews-precommit
 
 > [!WARNING]
-> This repository was completely created with AI.
+> Although extensively tested this repository was completely created with AI.
 
 A [pre-commit](https://pre-commit.com) hook for Delft-FEWS configuration
 repositories. It scans staged XML files and reverts values that were changed
@@ -32,7 +32,7 @@ installed — no Rust knowledge required. Add this to the
 ```yaml
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.4
+    rev: v0.1.5
     hooks:
       - id: fews-xml-defaults
 ```
@@ -158,7 +158,7 @@ automatically, just like the Rust hook:
 ```yaml
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.4
+    rev: v0.1.5
     hooks:
       - id: fews-xml-defaults
       - id: fews-xsd-validate
@@ -211,9 +211,13 @@ Details:
 - Requires a local Delft-FEWS installation whose version matches the
   configuration. The region directory (the folder containing `Config`,
   e.g. `FEWS/`) is auto-detected, as is a `*patch*.jar` in that folder;
-  override with `--region-dir` and `--patch-jar`.
-- A run takes roughly half a minute, so the hook is wired to the
-  **pre-push** stage and manual runs instead of every commit: enable with
+  override with `--region-dir` and `--patch-jar`. An auto-detected patch
+  jar built for another release than the binaries (e.g. a 2025.02 patch
+  with 2026.01 binaries) is skipped with a note, because it would break
+  the Delft-FEWS start-up.
+- A run takes 10–30 seconds (see [Run times](#run-times)), so the hook is
+  wired to the **pre-push** stage and manual runs instead of every commit:
+  enable with
   `pre-commit install --hook-type pre-push`, or run on demand with
   `pre-commit run fews-config-validate --hook-stage manual`.
 - `--test-run <file>` (repeatable) runs a Delft-FEWS **workflow test run**
@@ -241,6 +245,49 @@ Details:
   fews-config-validate --test-run-all --exclude '^wf_Export' --include '^wf_Import'
   ```
 
+- `--cli <COMMAND>` (repeatable) runs a command of the Delft-FEWS
+  [FewsConfigCLI utility](https://publicwiki.deltares.nl/spaces/FEWSDOC/pages/404390665/FewsCLI+utility)
+  instead of the plain configuration load. It needs Delft-FEWS 2026.01 or
+  newer, or 2025.02 with a recent patch jar (it is in
+  `fews-stable-202502-611050821-patch.jar`); older builds get a clear
+  message. Each command is a separate Delft-FEWS run of about 7–14
+  seconds. `--jobs` runs them in parallel (see [Run times](#run-times)):
+
+  | Command | What fails the hook |
+  | --- | --- |
+  | `VALIDATE_CONFIG_FILES` | The checks Delft-FEWS runs when opening the Workflow Navigator (F12 > K), on top of the configuration load: it parses the module config files of every workflow. |
+  | `LOG_UNUSED_FILES` | Workflow and module config files that no workflow uses. |
+  | `LOG_OBSOLETE_MODULES` | Obsolete modules, Explorer plugins and config files that newer Delft-FEWS versions no longer support. |
+  | `LOG_DUPLICATE_KEYSTROKES` | Explorer task shortcuts (`<accelerator>`) that Delft-FEWS already uses for something else. |
+  | `EXPORT_LOCATIONSETS` | Errors in the CSV export configuration of location sets (missing parameters or locations). With `--export-dir <dir>` it also writes every location set as a CSV file to `<dir>`. Existing files are overwritten, but files of removed location sets are left alone. |
+  | `ALL` | All of the above. |
+
+  Every run also fails on any `ERROR`/`FATAL` from loading the
+  configuration. Errors that repeat across runs are listed once. Delft-FEWS
+  logs the findings of the `LOG_*` commands as warnings or info lines, and
+  the hook counts them as failures too. `--cli` can be combined with
+  `--test-run`/`--test-run-all`.
+
+  Known limitation: FewsConfigCLI resolves `%REGION_HOME%` to the `Config`
+  folder itself, not to the region folder. Files outside `Config` that are
+  referenced through `%REGION_HOME%`, such as custom transformation
+  functions in `%REGION_HOME%/Modules/bin`, are therefore reported as
+  missing, and `--region-copy` does not help.
+
+  ```yaml
+        - id: fews-config-validate
+          args: [--cli, ALL]
+  ```
+
+  Tracked CSV exports make location set changes visible in diffs. If the
+  export directory is under version control, pre-commit reports changed
+  CSV files as "files were modified by this hook":
+
+  ```yaml
+        - id: fews-config-validate
+          args: [--cli, VALIDATE_CONFIG_FILES, --export-dir, LocationSets]
+  ```
+
 - `--workflow <Id>` (repeatable) additionally runs workflows in
   configuration-load mode, which makes Delft-FEWS load and validate the
   module configs they reference.
@@ -251,38 +298,81 @@ Details:
 - `--region-copy <dir>` (repeatable) copies extra region folders (e.g.
   `Modules`) into the throwaway region when workflows run module adapters.
 - `--system-time <YYYY-MM-DDTHH:MM:SS>` pins the system time of generated
-  test runs (default: now, UTC).
+  test runs and `--cli` commands (default: now, UTC).
 - `--max-memory <MB>` sets the Java heap (default 1024).
+- `--jobs <N>` runs up to N Delft-FEWS runs at the same time, e.g. the
+  five commands of `--cli ALL` or several `--test-run` files (`0` runs
+  everything at once). Each parallel run gets its own throwaway region,
+  because Delft-FEWS writes its log and exports into the region. The
+  report is printed in the usual order, whichever run finishes first. Every
+  run may take `--max-memory` of Java heap, so N runs need about N times
+  as much memory. With `--region-copy`, each region gets its own copy.
+  The default is `1`, one run after the other.
 
 ### How this maps to the three FEWS validation levels
 
 1. **Errors in the log panel at startup** — covered by the default
    configuration-load mode.
-2. **Extra errors when opening the Workflow Navigator (F12 > K)** — the
-   navigator is GUI-only; Delft-FEWS 2025.02 has no command-line
-   equivalent (also not in `mctools`). A dedicated `configchecktool` would
-   be a feature request to Deltares. `--test-run-all` covers the same
-   ground from the other side: what the navigator resolves statically, a
-   test run of every workflow resolves by execution.
-   *Note:* the 2026.01 release notes announce FEWS-34372 "Command line
-   configuration checking" (new `checkConfiguration`/`checkGlobalReferences`
-   code exists in the Explorer), but in build 605120850 it is undocumented
-   and the invocation is not discoverable — ask Deltares for the syntax;
-   it can then slot straight into this hook. The hook itself already runs
-   fine on 2026.01 binaries: pass the matching patch jar explicitly
-   (`--patch-jar <fews-stable-202601-...-patch.jar>`) when your region's
-   own patch.jar belongs to an older FEWS version.
+2. **Extra errors when opening the Workflow Navigator (F12 > K)** —
+   covered by `--cli VALIDATE_CONFIG_FILES`. It runs the navigator's check
+   without the GUI and needs Delft-FEWS 2026.01+ or a recent 2025.02 patch.
+   On older builds, `--test-run-all` covers the same ground from the other
+   side: what the navigator resolves statically, a test run of every
+   workflow resolves by execution.
 3. **A workflow runs successfully** — covered by `--test-run` (your own
    `workflowTestRun` files) or `--test-run-all`.
 
 Example failure output, caught on a real configuration:
 
 ```text
-Delft-FEWS reported 6 configuration error(s):
+configuration load: Delft-FEWS reported 6 problem(s):
   ... ERROR - main.LocationUtils.parseLocationFile - Config.Error: Xml file RegionConfigFiles/Locations.xml is not valid
   ... ERROR - main.TimeSeriesFilter.createFromCastor - Config.Error: Location with id DelfluentHoutrust does not exist
   ... ERROR - main.Grids.initGridGeometries - Config.Error: grid/location id HHD-HARMONIE unknown
 ```
+
+### Run times
+
+Measured on December 10, 2026 on the production BOS configuration of
+HHD (160 MB `Config`). The machine was a Windows 11 laptop with 10 cores
+and 16 GB RAM, of which little was free. Each figure is the median of 3
+runs after a warm-up run, timed for the whole hook.
+
+| Mode | 2025.02 (patch 611050821) | 2026.01 (patch 611050820) |
+| --- | --- | --- |
+| default (configuration load) | 8.4 s | 10.5 s |
+| `--cli VALIDATE_CONFIG_FILES` | 13.9 s | 13.3 s |
+| `--cli LOG_UNUSED_FILES` | 8.0 s | 7.3 s |
+| `--cli LOG_OBSOLETE_MODULES` | 8.7 s | 8.3 s |
+| `--cli LOG_DUPLICATE_KEYSTROKES` | 6.7 s | 7.0 s |
+| `--cli EXPORT_LOCATIONSETS` | 7.6 s | 8.6 s |
+| `--cli ALL` | 37.7 s | 43.3 s |
+
+`--cli ALL` with `--jobs`, from a separate measurement round in which less
+than 1 GB of RAM was free:
+
+| `--jobs` | 2025.02 | 2026.01 |
+| --- | --- | --- |
+| 1 | 42.7 s | 54.6 s |
+| 2 | 32.1 s | 27.1 s |
+| 3 | 28.3 s | 26.2 s |
+| 5 | 31.8 s | 24.9 s |
+
+What this means:
+
+- **Each run costs about 7 seconds before it checks anything.** That is
+  Delft-FEWS starting up and loading the whole configuration. The commands
+  themselves are cheap, so a single `--cli` command is about as fast as
+  the configuration load, not faster.
+- **`VALIDATE_CONFIG_FILES` costs 3–5 s more than the configuration load
+  and includes it.** On a build that has FewsConfigCLI, it is the better
+  pre-push check: `args: [--cli, VALIDATE_CONFIG_FILES]`.
+- **`--cli ALL` takes as long as its five runs together** when they run one
+  after the other. `--jobs 2` or `--jobs 3` roughly halves that. On this
+  memory-starved machine, `--jobs 5` added little.
+- **On 2026.01, the configuration load needs a patch jar of the same
+  release.** Without one, Delft-FEWS stops with "class path should start
+  with patch.jar". FewsConfigCLI does not have this requirement.
 
 ## Running it by hand
 

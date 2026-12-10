@@ -91,6 +91,14 @@ exists in the binaries but is undocumented and not yet invocable.
   **Action: ask Deltares for the activation syntax or the build that
   ships it**; once known it slots into `fews-config-validate` as the
   proper level-2 mode in a few lines.
+  *Update 2026-12-10:* level 2 is now covered. Deltares documented the
+  separate
+  [FewsConfigCLI utility](https://publicwiki.deltares.nl/spaces/FEWSDOC/pages/404390665/FewsCLI+utility)
+  (`-Wmain.class=nl.wldelft.fews.tools.FewsConfigCLI`), and its
+  `VALIDATE_CONFIG_FILES` command runs the Workflow Navigator check. The
+  class is in the 2026.01 base build and in 2025.02 patch 611050821, but
+  not in earlier 2025.02 patches. It is wired in as
+  `fews-config-validate --cli`.
 - **2026.01 launch model changed**: a `patch.jar` is required in the
   region home and the Explorer expects to be started via the new
   launcher. The hook's main classes (DCM, WorkflowTestRun) are unaffected
@@ -117,7 +125,8 @@ exists in the binaries but is undocumented and not yet invocable.
 
 ## Weaknesses and limitations
 
-- **Level 2 remains a gap** until Deltares documents FEWS-34372;
+- *(Resolved 2026-12-10 by `--cli VALIDATE_CONFIG_FILES`, see above.)*
+  **Level 2 remains a gap** until Deltares documents FEWS-34372;
   `--test-run-all` approximates it by execution, which is heavier and can
   produce environment-dependent failures (site properties, missing module
   binaries) that need `--global-properties`/`--region-copy`/`--exclude`
@@ -142,10 +151,11 @@ exists in the binaries but is undocumented and not yet invocable.
 
 ### Next
 
-1. Release the unreleased work as v0.1.5 (`--test-run-all`,
-   `--region-copy`, `--system-time`, FEWS-34372/2026.01 notes).
-2. Ask Deltares (or watch the wiki) for the FEWS-34372 invocation and add
-   it as the level-2 mode.
+1. ~~Release the unreleased work as v0.1.5 (`--test-run-all`,
+   `--region-copy`, `--system-time`, FEWS-34372/2026.01 notes).~~ Done
+   2026-12-10, together with `--cli` and `--jobs`.
+2. ~~Ask Deltares (or watch the wiki) for the FEWS-34372 invocation and
+   add it as the level-2 mode.~~ Done 2026-12-10: `--cli` (FewsConfigCLI).
 3. Fix the two real BOS findings (`locaties.test` LocationSet,
    `ConstructWaterbalance.xml` element order) and add the missing
    `rtcDataConfig.xsd` to `Schemas/`.

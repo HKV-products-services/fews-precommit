@@ -8,6 +8,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-10
+
 ### Added
 
 - `fews-config-validate --test-run-all`: generates and runs a workflow
@@ -19,11 +21,54 @@ project adheres to [Semantic Versioning](https://semver.org/).
   configuration. Supporting options: `--system-time` (pins the test run
   system time) and `--region-copy` (copies e.g. `Modules` into the
   throwaway region for workflows that run adapters).
+- `fews-config-validate --cli <COMMAND>`: runs the commands of the
+  Delft-FEWS
+  [FewsConfigCLI utility](https://publicwiki.deltares.nl/spaces/FEWSDOC/pages/404390665/FewsCLI+utility)
+  (main class `nl.wldelft.fews.tools.FewsConfigCLI`, Delft-FEWS 2026.01+
+  and 2025.02 patch 611050821+):
+  - `VALIDATE_CONFIG_FILES` runs the Workflow Navigator check (level 2)
+    from the command line.
+  - `LOG_UNUSED_FILES`, `LOG_OBSOLETE_MODULES` and
+    `LOG_DUPLICATE_KEYSTROKES` fail on their findings. Delft-FEWS logs
+    these as WARN or, for obsolete modules, as INFO.
+  - `EXPORT_LOCATIONSETS` checks the CSV export configuration. With
+    `--export-dir` it also writes the location set CSVs.
+  - `ALL` runs every command, each as its own Delft-FEWS run.
+
+  Load errors that repeat across runs are listed once. Older builds get a
+  clear message instead of a Java stack trace. Can be combined with
+  `--test-run`/`--test-run-all`; `--system-time` applies to `--cli` too.
+  On the production BOS configuration, `--cli ALL` took 40 s. It found a
+  D-Hydro shapefile whose header does not match its length, 19 unused
+  workflow and module files, and csvExport references to non-existent
+  parameters and locations. The configuration load reports none of these.
+  Known limitation: FewsConfigCLI resolves `%REGION_HOME%` to the `Config`
+  folder, so custom transformation functions in
+  `%REGION_HOME%/Modules/bin` are reported as not loadable.
+- `fews-config-validate --jobs N`: runs up to N Delft-FEWS runs at the
+  same time (`0`: all at once), e.g. the five commands of `--cli ALL`.
+  Each parallel run gets its own throwaway region, and the report keeps
+  its usual order. The default is `1` (sequential). Parallel and
+  sequential runs give identical results on BOS, including byte-identical
+  CSV exports.
 - README: mapping of the hook modes to the three FEWS validation levels
-  (startup log, Workflow Navigator, workflow run). The Workflow Navigator
-  (F12 > K) is GUI-only in Delft-FEWS 2025.02 — there is no command-line
-  equivalent and `mctools` has no config check tool; a dedicated
-  `configchecktool` would be a feature request to Deltares.
+  (startup log, Workflow Navigator, workflow run), and measured run
+  times.
+
+### Changed
+
+- `fews-config-validate` skips an auto-detected `*patch*.jar` whose
+  release (from its file name) differs from the binaries' release
+  (`Implementation-Version` of `Delft_FEWS.jar`). Such a jar made the
+  start-up fail with `NoSuchMethodError`, e.g. a region still on 2025.02
+  checked with 2026.01 binaries. An explicit `--patch-jar` is always used.
+- `fews-config-validate` collapses log entries that differ only in
+  timestamp, and reports "problem(s)" instead of "error(s)" because LOG_*
+  findings are not errors. Paths into the throwaway region are shown as
+  `<region>`.
+- `fews-config-validate`: a run that exceeds `--timeout` no longer stops
+  the remaining runs. It is reported with the other results, and the hook
+  still exits with `2`.
 
 ### Fixed
 
@@ -188,7 +233,8 @@ Initial release.
   libxml2 bindings would require a native library on every contributor
   machine). Validation is delegated to the Python sidecar hook instead.
 
-[Unreleased]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.1...v0.1.2
