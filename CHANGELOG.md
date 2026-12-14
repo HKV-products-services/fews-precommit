@@ -8,6 +8,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-14
+
 ### Fixed
 
 - `fews-config-validate --cli`: custom transformation functions in
@@ -247,7 +249,8 @@ Initial release.
   libxml2 bindings would require a native library on every contributor
   machine). Validation is delegated to the Python sidecar hook instead.
 
-[Unreleased]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.2...v0.1.3

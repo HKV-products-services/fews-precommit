@@ -32,7 +32,7 @@ installed — no Rust knowledge required. Add this to the
 ```yaml
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.5
+    rev: v0.1.6
     hooks:
       - id: fews-xml-defaults
 ```
@@ -158,7 +158,7 @@ automatically, just like the Rust hook:
 ```yaml
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.5
+    rev: v0.1.6
     hooks:
       - id: fews-xml-defaults
       - id: fews-xsd-validate
