@@ -268,11 +268,15 @@ Details:
   the hook counts them as failures too. `--cli` can be combined with
   `--test-run`/`--test-run-all`.
 
-  Known limitation: FewsConfigCLI resolves `%REGION_HOME%` to the `Config`
-  folder itself, not to the region folder. Files outside `Config` that are
-  referenced through `%REGION_HOME%`, such as custom transformation
-  functions in `%REGION_HOME%/Modules/bin`, are therefore reported as
-  missing, and `--region-copy` does not help.
+  FewsConfigCLI uses the `Config` folder it gets as `%REGION_HOME%` too,
+  not the region folder. Custom transformation functions in
+  `%REGION_HOME%/Modules/bin` would then not be found. The hook therefore
+  gives FewsConfigCLI a `Config` of its own that links to the repository's
+  `Config` and also to the region's `Modules` folder and any
+  `--region-copy` folders. These are linked, never copied: FewsConfigCLI
+  only parses, so nothing is written there, and a large `Modules` costs
+  nothing. `Modules` usually is not under version control, so make sure
+  your local region has it.
 
   ```yaml
         - id: fews-config-validate
@@ -297,6 +301,8 @@ Details:
   passwords) fail without it.
 - `--region-copy <dir>` (repeatable) copies extra region folders (e.g.
   `Modules`) into the throwaway region when workflows run module adapters.
+  `--cli` runs do not need it for `Modules`, which is linked for them
+  automatically; other folders given here are linked for them too.
 - `--system-time <YYYY-MM-DDTHH:MM:SS>` pins the system time of generated
   test runs and `--cli` commands (default: now, UTC).
 - `--max-memory <MB>` sets the Java heap (default 1024).

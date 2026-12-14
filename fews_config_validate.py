@@ -75,6 +75,9 @@ CLI_FINDINGS: dict[str, re.Pattern[str] | None] = {
     "EXPORT_LOCATIONSETS": None,
 }
 CLI_EXPORT = "EXPORT_LOCATIONSETS"
+# FewsConfigCLI runs get their own home in the throwaway region, laid out
+# like a region: <region>/cli/Config (see create_cli_config).
+CLI_HOME = "cli"
 
 ERROR_LINE = re.compile(r"\b(ERROR|FATAL)\b")
 LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
@@ -186,10 +189,10 @@ def patch_jar_version(patch_jar: Path) -> str | None:
     return match.group(1) if match else None
 
 
-def link_or_copy_config(config_dir: Path, target: Path) -> bool:
-    """Make `target` point at config_dir; returns True when it is a link
+def link_or_copy_dir(directory: Path, target: Path) -> bool:
+    """Make `target` point at `directory`; returns True when it is a link
     (which must be removed with rmdir, never rmtree)."""
-    source = str(config_dir.resolve())
+    source = str(directory.resolve())
     try:
         os.symlink(source, target, target_is_directory=True)
         return True
@@ -356,8 +359,62 @@ def test_run_arguments(test_run: Path, region_dir: Path, region: Path) -> list[s
 
 def cli_arguments(options: list[str], command: str, region: Path) -> list[str]:
     # FewsConfigCLI wants the Config dir itself as regionpath and writes
-    # its log (and location set exports) to the parent, i.e. the region.
-    return [f"regionpath={region / 'Config'}", *options, command]
+    # its log (and location set exports) to the parent, the CLI home.
+    return [f"regionpath={region / CLI_HOME / 'Config'}", *options, command]
+
+
+def link_or_copy_into(source: Path, target: Path, links: list[Path]) -> None:
+    if link_or_copy_dir(source, target):
+        links.append(target)
+
+
+def hardlink_or_copy(source: str, target: str) -> str:
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+    return target
+
+
+def mirror_dir(source: Path, target: Path, links: list[Path]) -> None:
+    """Make `target` show the contents of `source` to Delft-FEWS below its
+    Config root. Java walks into junctions there but not into directory
+    symlinks (FewsConfigCLI then fails with "No such element"), so: a
+    junction on Windows, elsewhere a tree of hard links (or copies)."""
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(target), str(source.resolve())],
+            capture_output=True,
+        )
+        if result.returncode == 0:
+            links.append(target)
+            return
+    # Removing hard links later leaves the originals untouched.
+    shutil.copytree(source, target, copy_function=hardlink_or_copy)
+
+
+def create_cli_config(
+    region_dir: Path, overlay: Path, region_dirs: list[str], links: list[Path]
+) -> None:
+    """The Config dir for FewsConfigCLI runs.
+
+    FewsConfigCLI uses its regionpath (the Config dir) as %REGION_HOME%
+    too, so e.g. %REGION_HOME%/Modules/bin, where custom transformation
+    functions live, would point into Config. This Config links to every
+    entry of the repository's Config plus the region folders such
+    references need (`region_dirs`, e.g. Modules). Linking, not copying,
+    is safe here: FewsConfigCLI only parses, it runs nothing.
+    """
+    overlay.mkdir()
+    for entry in (region_dir / "Config").iterdir():
+        if entry.is_dir():
+            mirror_dir(entry, overlay / entry.name, links)
+        else:
+            shutil.copy(entry, overlay / entry.name)
+    for name in dict.fromkeys(region_dirs):
+        source = region_dir / name
+        if source.is_dir() and not (overlay / name).exists():
+            mirror_dir(source, overlay / name, links)
 
 
 def create_region(
@@ -366,22 +423,31 @@ def create_region(
     global_properties: Path | None,
     region_copy: list[str],
     links: list[Path],
+    cli_dirs: list[str] | None = None,
 ) -> None:
     """Set up a throwaway region whose Config points at the repository's.
-    A Config link is added to `links` as soon as it exists, so cleanup can
-    remove the link itself before deleting the region."""
+    Every link is added to `links` as soon as it exists, so cleanup can
+    remove the links themselves before deleting the region. With
+    `cli_dirs`, the region also gets a home for FewsConfigCLI runs whose
+    Config links these region folders too (see create_cli_config)."""
     region.mkdir(parents=True)
-    if link_or_copy_config(region_dir / "Config", region / "Config"):
-        links.append(region / "Config")
+    link_or_copy_into(region_dir / "Config", region / "Config", links)
     (region / "ImportStatus").mkdir()
     if global_properties is not None:
         shutil.copy(global_properties, region / "global.properties")
     else:
         (region / "global.properties").write_text(MINIMAL_GLOBAL_PROPERTIES)
-    if (region_dir / "log4j2.xml").is_file():
-        shutil.copy(region_dir / "log4j2.xml", region / "log4j2.xml")
+    log4j = region_dir / "log4j2.xml"
+    if log4j.is_file():
+        shutil.copy(log4j, region / "log4j2.xml")
     for name in region_copy:
         shutil.copytree(region_dir / name, region / name)
+    if cli_dirs is not None:
+        cli_home = region / CLI_HOME
+        cli_home.mkdir()
+        create_cli_config(region_dir, cli_home / "Config", cli_dirs, links)
+        if log4j.is_file():
+            shutil.copy(log4j, cli_home / "log4j2.xml")
 
 
 def execute(
@@ -395,15 +461,18 @@ def execute(
 ) -> Outcome:
     """Run Delft-FEWS once in `region` and collect what it reported. Leaves
     the region ready for the next run (log and exports removed)."""
+    # FewsConfigCLI runs use their own home (Config dir, log, exports), and
+    # region.home must match it or FewsConfigCLI fails ("No such element").
+    home = region / CLI_HOME if run.cli_command else region
     command = build_command(
         fews_exe,
         patch_jar,
-        region,
+        home,
         max_memory,
         run.main_class,
         run.arguments(region),
     )
-    log_file = region / "log.txt"
+    log_file = home / "log.txt"
     try:
         result = subprocess.run(
             command,
@@ -426,9 +495,9 @@ def execute(
     log_file.unlink(missing_ok=True)
     exported = None
     if run.cli_command == CLI_EXPORT:
-        # Exported next to the Config dir, i.e. into the region; the files
+        # Exported next to the Config dir, i.e. into the CLI home; the files
         # are ISO-8859-1 and copied byte for byte.
-        csv_files = sorted(region.glob("*.csv"))
+        csv_files = sorted(home.glob("*.csv"))
         if export_dir is not None and result.returncode == 0:
             export_dir.mkdir(parents=True, exist_ok=True)
             for csv_file in csv_files:
@@ -545,7 +614,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="DIR",
         help="copy this directory from the region into the throwaway "
         "validation region, e.g. --region-copy Modules when workflows run "
-        "module adapters (repeatable)",
+        "module adapters; --cli runs get it (and Modules, always) linked "
+        "instead (repeatable)",
     )
     parser.add_argument(
         "--workflow",
@@ -719,6 +789,10 @@ def main(argv: list[str] | None = None) -> int:
     # its log (and exports) into the region, so parallel runs cannot share
     # one. With --jobs 1 a single region is reused, as before.
     jobs = len(runs) if args.jobs == 0 else min(args.jobs, len(runs))
+    # Copy --region-copy folders only for the runs that use the region
+    # itself; FewsConfigCLI runs get them (and Modules) linked instead.
+    plain_runs = any(run.cli_command is None for run in runs)
+    cli_dirs = ["Modules", *args.region_copy] if cli_commands else None
     temp_root = Path(tempfile.mkdtemp(prefix="fews-config-validate-"))
     links: list[Path] = []
     try:
@@ -726,7 +800,12 @@ def main(argv: list[str] | None = None) -> int:
         for index in range(jobs):
             region = temp_root / f"region{index + 1}"
             create_region(
-                region_dir, region, args.global_properties, args.region_copy, links
+                region_dir,
+                region,
+                args.global_properties,
+                args.region_copy if plain_runs else [],
+                links,
+                cli_dirs,
             )
             free_regions.put(region)
 

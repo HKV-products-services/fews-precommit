@@ -8,6 +8,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `fews-config-validate --cli`: custom transformation functions in
+  `%REGION_HOME%/Modules/bin` are now found. FewsConfigCLI uses the Config
+  folder it is given as `%REGION_HOME%` too, so it reported every
+  transformation with a custom function (e.g. `com.hkv.custommods.*`) as
+  not loadable. `--cli` runs now get a Config of their own that links to
+  the repository's Config plus the region's `Modules` and `--region-copy`
+  folders. On Windows these are junctions: Delft-FEWS does not walk into
+  directory symlinks below its Config root ("No such element").
+  `--region-copy` folders are only copied when a non-`--cli` run needs
+  them. Verified on BOS with 2025.02 and 2026.01: the 13
+  `com.hkv.custommods` errors are gone.
+
 ## [0.1.5] - 2026-12-10
 
 ### Added
