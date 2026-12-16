@@ -52,13 +52,16 @@
     2026.01+ or a recent 2025.02 patch) it runs the FewsConfigCLI
     commands: the Workflow Navigator check (VALIDATE_CONFIG_FILES), unused
     files, obsolete modules, duplicate keystrokes and the location set
-    CSV export. Needs the machine-specific path to
-    Delft-FEWSc.exe via the FEWS_EXE environment variable or
-    "args: [--fews-exe, <path>]". Takes ~10-30s, so it runs on pre-push and
-    on demand (pre-commit run fews-config-validate --hook-stage manual)
-    rather than on every commit.
+    CSV export. "--allow-warnings" lists their warnings (unused files,
+    obsolete modules, duplicate keystrokes) without failing. Needs the
+    machine-specific path to Delft-FEWSc.exe via the FEWS_EXE environment
+    variable or "args: [--fews-exe, <path>]". Takes ~10-30s, so it runs on
+    pre-push and on demand (pre-commit run fews-config-validate
+    --hook-stage manual) rather than on every commit. Verbose, so its
+    report (e.g. allowed warnings) also shows when it passes.
   entry: fews-config-validate
   language: python
   types: [xml]
   pass_filenames: false
   stages: [pre-push, manual]
+  verbose: true

@@ -84,6 +84,10 @@ LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
 TIMESTAMP_PREFIX = re.compile(
     r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s*"
 )
+# "2026-12-16 13:19:12.146 WARN - main...." -> WARN
+LOG_LEVEL = re.compile(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+([A-Z]+)\b"
+)
 # fews-stable-202502-611050821-patch.jar -> 202502
 PATCH_JAR_VERSION = re.compile(r"(?<!\d)(20\d{2}[01]\d)(?!\d)")
 
@@ -281,6 +285,14 @@ def problem_key(message: str) -> str:
     """Identity of a log entry regardless of when it was logged, so the same
     error from several runs (or console and log file) is reported once."""
     return TIMESTAMP_PREFIX.sub("", message)
+
+
+def is_warning(message: str) -> bool:
+    """Whether Delft-FEWS logged this entry below ERROR, like the findings
+    of the LOG_* commands (WARN; obsolete modules: INFO). Entries without a
+    recognisable level count as errors."""
+    match = LOG_LEVEL.match(message)
+    return match is not None and match.group(1) not in ("ERROR", "FATAL")
 
 
 def collect_problems(
@@ -592,6 +604,13 @@ def main(argv: list[str] | None = None) -> int:
         "commands (repeatable; each command is a separate Delft-FEWS run)",
     )
     parser.add_argument(
+        "--allow-warnings",
+        action="store_true",
+        help="list entries Delft-FEWS logs below ERROR, such as the "
+        "findings of the LOG_* commands (WARN; obsolete modules: INFO), "
+        "without failing on them; ERROR/FATAL still fail the hook",
+    )
+    parser.add_argument(
         "--export-dir",
         type=Path,
         default=None,
@@ -840,6 +859,7 @@ def main(argv: list[str] | None = None) -> int:
 
     failed = False
     timed_out = False
+    allowed = 0  # warnings listed but not failing (--allow-warnings)
     reported: set[str] = set()
     for run, outcome in zip(runs, outcomes):
         label = run.label
@@ -857,7 +877,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         if outcome.problems:
-            failed = True
+            # With --allow-warnings only entries logged as ERROR/FATAL
+            # fail the hook; warnings are still listed.
+            if not args.allow_warnings or not all(
+                is_warning(p) for p in outcome.problems
+            ):
+                failed = True
             # Every run loads the whole configuration, so load errors
             # repeat in each one: list them only once.
             new = [p for p in outcome.problems if problem_key(p) not in reported]
@@ -868,8 +893,19 @@ def main(argv: list[str] | None = None) -> int:
                 if new
                 else f"{label}: no new problems"
             )
+            notes = []
             if repeated:
-                header += f" ({repeated} already reported above)"
+                notes.append(f"{repeated} already reported above")
+            if args.allow_warnings:
+                warnings = sum(1 for p in new if is_warning(p))
+                allowed += warnings
+                if warnings:
+                    notes.append(
+                        f"{warnings} of them warning(s), allowed by "
+                        "--allow-warnings"
+                    )
+            if notes:
+                header += f" ({'; '.join(notes)})"
             print(header + (":" if new else ""))
             for line in new:
                 print(f"  {line}")
@@ -888,7 +924,14 @@ def main(argv: list[str] | None = None) -> int:
             )
     if timed_out:
         return 2
-    return 1 if failed else 0
+    if failed:
+        return 1
+    if allowed:
+        print(
+            f"fews-config-validate: passed with {allowed} warning(s) "
+            "(--allow-warnings)"
+        )
+    return 0
 
 
 if __name__ == "__main__":

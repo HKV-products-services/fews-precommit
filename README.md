@@ -32,7 +32,7 @@ installed — no Rust knowledge required. Add this to the
 ```yaml
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.6
+    rev: v0.1.7
     hooks:
       - id: fews-xml-defaults
 ```
@@ -158,7 +158,7 @@ automatically, just like the Rust hook:
 ```yaml
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.6
+    rev: v0.1.7
     hooks:
       - id: fews-xml-defaults
       - id: fews-xsd-validate
@@ -267,6 +267,18 @@ Details:
   logs the findings of the `LOG_*` commands as warnings or info lines, and
   the hook counts them as failures too. `--cli` can be combined with
   `--test-run`/`--test-run-all`.
+
+  To see those findings without failing on them, add `--allow-warnings`.
+  Entries Delft-FEWS logs below `ERROR` are then still listed but marked as
+  allowed warnings, and the hook passes with a summary such as
+  `passed with 19 warning(s)`. `ERROR`/`FATAL` still fail. The hook is
+  `verbose`, so pre-commit shows this report even when the hook passes.
+  To hide it, set `verbose: false` in your `.pre-commit-config.yaml`:
+
+  ```yaml
+        - id: fews-config-validate
+          args: [--cli, ALL, --jobs, 3, --allow-warnings]
+  ```
 
   FewsConfigCLI uses the `Config` folder it gets as `%REGION_HOME%` too,
   not the region folder. Custom transformation functions in

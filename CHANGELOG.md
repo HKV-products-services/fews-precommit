@@ -8,6 +8,23 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-16
+
+### Added
+
+- `fews-config-validate --allow-warnings`: entries Delft-FEWS logs below
+  `ERROR` are listed but do not fail the hook. These are the findings of
+  the `LOG_*` commands: unused files, obsolete modules and duplicate
+  keystrokes. Each run's header counts the allowed warnings, and a passing
+  run ends with `passed with N warning(s)`. `ERROR`/`FATAL` still fail.
+
+### Changed
+
+- The `fews-config-validate` hook is now `verbose` in the hook manifest,
+  so pre-commit shows its report (allowed warnings, CSV export, skipped
+  patch jar) also when it passes. Set `verbose: false` in
+  `.pre-commit-config.yaml` to hide it.
+
 ## [0.1.6] - 2026-12-14
 
 ### Fixed
@@ -249,7 +266,8 @@ Initial release.
   libxml2 bindings would require a native library on every contributor
   machine). Validation is delegated to the Python sidecar hook instead.
 
-[Unreleased]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.3...v0.1.4

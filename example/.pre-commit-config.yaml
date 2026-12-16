@@ -1,7 +1,7 @@
 # Example .pre-commit-config.yaml for a Delft-FEWS configuration repository.
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.6
+    rev: v0.1.7
     hooks:
       - id: fews-xml-defaults
         # Uncomment if you do not have a Rust toolchain installed;
@@ -33,5 +33,8 @@ repos:
         # (unused files, obsolete modules, duplicate keystrokes, location
         # set CSV export):
         # args: [--cli, ALL, --jobs, 3]
+        # Report the warnings of those lint commands, but do not fail on
+        # them (errors still fail):
+        # args: [--cli, ALL, --jobs, 3, --allow-warnings]
         # Also write the location sets as CSV files to a tracked folder:
         # args: [--cli, VALIDATE_CONFIG_FILES, --export-dir, LocationSets]
