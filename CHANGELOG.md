@@ -8,6 +8,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-16
+
+### Added
+
+- `fews-config-validate --fews-exe-env-var NAME`: reads the path to
+  `Delft-FEWSc.exe` from environment variable `NAME` instead of
+  `FEWS_EXE`. This is for machines with several FEWS configurations that
+  need different Delft-FEWS versions, e.g.
+  `args: [--fews-exe-env-var, FEWS_EXE_HHD]`. If the named variable is not
+  set, the hook stops with a message instead of falling back to
+  `FEWS_EXE`. `--fews-exe` still takes precedence, and quotes around the
+  value are ignored. The "does not exist" message now says where the path
+  came from.
+
 ## [0.1.7] - 2026-12-16
 
 ### Added
@@ -266,7 +280,8 @@ Initial release.
   libxml2 bindings would require a native library on every contributor
   machine). Validation is delegated to the Python sidecar hook instead.
 
-[Unreleased]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/HKV-products-services/fews-precommit/compare/v0.1.4...v0.1.5

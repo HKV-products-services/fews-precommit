@@ -32,7 +32,7 @@ installed — no Rust knowledge required. Add this to the
 ```yaml
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.7
+    rev: v0.1.8
     hooks:
       - id: fews-xml-defaults
 ```
@@ -158,7 +158,7 @@ automatically, just like the Rust hook:
 ```yaml
 repos:
   - repo: https://github.com/HKV-products-services/fews-precommit
-    rev: v0.1.7
+    rev: v0.1.8
     hooks:
       - id: fews-xml-defaults
       - id: fews-xsd-validate
@@ -205,6 +205,22 @@ broken configuration, so the log is what counts):
         # Alternatively pin a path shared by the whole team:
         # args: [--fews-exe, 'C:\Data\FEWS\202502\windows\Delft-FEWSc.exe']
 ```
+
+Working on several FEWS configurations that need different Delft-FEWS
+versions? Give each repository its own environment variable with
+`--fews-exe-env-var`, and set that variable once per machine:
+
+```yaml
+      - id: fews-config-validate
+        # each developer sets e.g.
+        #   FEWS_EXE_HHD=C:\Data\FEWS\202502\windows\Delft-FEWSc.exe
+        args: [--fews-exe-env-var, FEWS_EXE_HHD]
+```
+
+On Windows, set it with `setx FEWS_EXE_HHD "C:\Data\FEWS\202502\windows\Delft-FEWSc.exe"`
+and open a new terminal. If the named variable is not set, the hook stops
+with a message rather than falling back to `FEWS_EXE`, so it never runs
+the wrong Delft-FEWS version. `--fews-exe` takes precedence over both.
 
 Details:
 

@@ -55,7 +55,8 @@
     CSV export. "--allow-warnings" lists their warnings (unused files,
     obsolete modules, duplicate keystrokes) without failing. Needs the
     machine-specific path to Delft-FEWSc.exe via the FEWS_EXE environment
-    variable or "args: [--fews-exe, <path>]". Takes ~10-30s, so it runs on
+    variable (or another one: "args: [--fews-exe-env-var, FEWS_EXE_HHD]")
+    or "args: [--fews-exe, <path>]". Takes ~10-30s, so it runs on
     pre-push and on demand (pre-commit run fews-config-validate
     --hook-stage manual) rather than on every commit. Verbose, so its
     report (e.g. allowed warnings) also shows when it passes.

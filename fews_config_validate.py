@@ -22,7 +22,9 @@ throwaway region whose Config points at the repository's configuration:
 
 The Delft-FEWS binaries are machine specific and therefore user defined:
 pass --fews-exe or set the FEWS_EXE environment variable to e.g.
-C:\\Data\\FEWS\\202502\\windows\\Delft-FEWSc.exe.
+C:\\Data\\FEWS\\202502\\windows\\Delft-FEWSc.exe. Repositories that need
+different Delft-FEWS versions pick their own variable with
+--fews-exe-env-var, e.g. FEWS_EXE_HHD.
 
 Note: Delft-FEWS exits 0 even when the configuration has errors, so this
 wrapper parses the run log for ERROR/FATAL lines (and, for the FewsConfigCLI
@@ -529,10 +531,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fews-exe",
         type=Path,
-        default=os.environ.get("FEWS_EXE"),
+        default=None,
         help="path to Delft-FEWSc.exe, e.g. "
         "C:\\Data\\FEWS\\202502\\windows\\Delft-FEWSc.exe. Machine specific; "
-        "defaults to the FEWS_EXE environment variable",
+        "defaults to the environment variable of --fews-exe-env-var",
+    )
+    parser.add_argument(
+        "--fews-exe-env-var",
+        default="FEWS_EXE",
+        metavar="NAME",
+        help="environment variable holding the path to Delft-FEWSc.exe, "
+        "for repositories that need different Delft-FEWS versions on the "
+        "same machine, e.g. FEWS_EXE_HHD (default: FEWS_EXE)",
     )
     parser.add_argument(
         "--region-dir",
@@ -673,16 +683,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("files", nargs="*", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
-    if args.fews_exe is None:
-        print(
-            "fews-config-validate: no Delft-FEWS executable configured; "
-            "set the FEWS_EXE environment variable or pass --fews-exe "
-            "(e.g. C:\\Data\\FEWS\\202502\\windows\\Delft-FEWSc.exe)"
-        )
-        return 2
-    fews_exe = Path(args.fews_exe)
+    fews_exe = args.fews_exe
+    source = "--fews-exe"
+    if fews_exe is None:
+        # No fallback to FEWS_EXE for another variable: that could run the
+        # wrong Delft-FEWS version for this configuration.
+        variable = args.fews_exe_env_var
+        value = os.environ.get(variable, "").strip().strip('"').strip()
+        if not value:
+            print(
+                f"fews-config-validate: no Delft-FEWS executable configured; "
+                f"set the {variable} environment variable or pass --fews-exe "
+                "(e.g. C:\\Data\\FEWS\\202502\\windows\\Delft-FEWSc.exe)"
+            )
+            return 2
+        fews_exe = Path(value)
+        source = f"environment variable {variable}"
     if not fews_exe.is_file():
-        print(f"fews-config-validate: {fews_exe} does not exist")
+        print(
+            f"fews-config-validate: {fews_exe} (from {source}) does not exist"
+        )
         return 2
 
     region_dir = find_region_dir(args.region_dir)
